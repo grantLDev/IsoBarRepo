@@ -178,6 +178,71 @@ export default function BacktestReport() {
         </div>
       </div>
 
+      {/*
+        HOW THIS RUN WAS SCORED.
+
+        A backtest number means nothing without the cost model that produced
+        it, and these settings are now per-model rather than global constants —
+        so two reports in the same workspace can be answering different
+        questions. The `assumed spread` line is the important one: it says
+        outright how many fills were priced against a real historical book
+        versus an assumption, which is the difference between a measured result
+        and a plausible one.
+      */}
+      <div className="fig p-5">
+        <span className="fig-cap">HOW THIS RUN WAS SCORED</span>
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-x-6 gap-y-3">
+          {[
+            ["EDGE TRIGGER", `${(r.costs.edgeThreshold * 100).toFixed(1)}¢`],
+            ["SIZING", `${r.costs.kellyFraction.toFixed(2)}x KELLY`],
+            ["FEE RATE", `${(r.costs.feeRate * 100).toFixed(1)}%`],
+            ["SLIPPAGE", `${(r.costs.slippage * 100).toFixed(1)}¢`],
+            ["BANKROLL", fmtMoney(r.costs.startBankroll)],
+            ["CONTRACTS", fmtInt(r.contracts)],
+          ].map(([label, value]) => (
+            <div key={label}>
+              <div className="mono-label text-faint">{label}</div>
+              <div className="mono-data text-vellum mt-1">{value}</div>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-4 pt-4 border-t border-rule flex flex-col gap-2">
+          <p className="text-[0.8125rem] leading-[1.55] text-vellum-dim">
+            {r.assumedFills === 0 ? (
+              <>
+                All {fmtInt(r.bookFills)} fills crossed a real historical bid/ask.
+              </>
+            ) : r.bookFills === 0 ? (
+              <>
+                All {fmtInt(r.assumedFills)} fills were priced at the assumed{" "}
+                <span className="text-vellum">
+                  {(r.costs.assumedSpread * 100).toFixed(1)}¢
+                </span>{" "}
+                spread — no venue in this universe publishes a historical order book, so
+                these costs are an assumption, not a measurement.
+              </>
+            ) : (
+              <>
+                {fmtInt(r.bookFills)} fills crossed a real historical bid/ask;{" "}
+                {fmtInt(r.assumedFills)} were priced at the assumed{" "}
+                <span className="text-vellum">
+                  {(r.costs.assumedSpread * 100).toFixed(1)}¢
+                </span>{" "}
+                spread because their venue publishes no book.
+              </>
+            )}
+          </p>
+          {!r.costs.purgeOverlap && (
+            <p className="text-[0.8125rem] leading-[1.55] text-brick">
+              Fold purging was disabled for this run. Contracts straddling a fold boundary
+              appeared in both training and test, so every out-of-sample figure above is
+              contaminated and should be read as an upper bound, not a result.
+            </p>
+          )}
+        </div>
+      </div>
+
       {/* Metrics */}
       <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8 gap-3">
         {METRICS.map(([label, value, tone, foot]) => (

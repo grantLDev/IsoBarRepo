@@ -1,0 +1,17 @@
+node_modules
+dist
+.DS_Store
+*.local
+
+# Fetched market data.
+#
+# `npm run data:fetch` writes a real dataset here — tens of MB of binary price
+# history that is reproducible from the public APIs and would otherwise bloat
+# every clone. It is deliberately NOT committed, which is also what makes the
+# missing-data screen the honest default: a fresh clone has no data until you
+# fetch some, rather than shipping with a stale snapshot that looks current.
+public/data/*
+!public/data/.gitkeep
+
+# TypeScript incremental build info
+*.tsbuildinfo

@@ -2,7 +2,7 @@ import { Download, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 import { ConfirmModal } from "@/app/Deployments";
-import { VENUES } from "@/lib/constants";
+import { useDatasetMeta } from "@/components/QueryBuilder";
 import { useStore } from "@/store/useStore";
 
 const TIMEZONES = [
@@ -19,6 +19,9 @@ export default function Settings() {
   const saveSettings = useStore((s) => s.saveSettings);
   const resetWorkspace = useStore((s) => s.resetWorkspace);
   const pushToast = useStore((s) => s.pushToast);
+  // Venues come from the loaded dataset, so the key list matches the venues
+  // this workspace actually has history for.
+  const { venues } = useDatasetMeta();
 
   const [limits, setLimits] = useState({
     maxPosition: settings.maxPosition,
@@ -85,7 +88,7 @@ export default function Settings() {
           <span className="fig-cap">KEYS</span>
           <h2 className="display-3 text-vellum mb-5">Venue keys</h2>
           <div className="flex flex-col gap-3">
-            {VENUES.map((v) => (
+            {venues.map((v) => (
               <div key={v} className="flex items-center gap-3 flex-wrap sm:flex-nowrap">
                 <span className="text-[0.8125rem] text-vellum w-[100px] shrink-0">{v}</span>
                 <input

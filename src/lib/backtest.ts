@@ -9,7 +9,7 @@
  */
 
 import { dayToDate, type Contract, type Panel } from "@/data/provider";
-import type { AlgorithmKey, TargetKey } from "@/lib/constants";
+import type { AlgorithmKey, CostModel, TargetKey } from "@/lib/constants";
 import { buildDesignMatrix, type SelectedFeature } from "@/lib/features";
 import { clamp } from "@/lib/math";
 import {
@@ -33,13 +33,20 @@ import {
 } from "@/lib/metrics";
 import { hashId } from "@/lib/rng";
 
-export const EDGE_THRESHOLD = 0.04;
-export const KELLY_FRACTION = 0.25;
-export const START_BANKROLL = 10_000;
+/** Equity below this share of the starting bankroll ends the run. */
 export const RUIN_FLOOR = 0.1;
-/** Rows fitted per fold. Capped so a 10-fold run stays under ~8s. */
-export const MAX_TRAIN_ROWS = 6000;
 
+/**
+ * Everything that shapes a run.
+ *
+ * `costs` used to be five module-level constants in this file, which made the
+ * most consequential decisions in the product — what counts as an edge, how
+ * much to bet, what a fill costs, whether folds are purged — the only ones a
+ * user could not touch. They are now part of the model definition, saved with
+ * it and shown in the report, because two configurations that differ only in
+ * edge threshold are two different strategies and deserve two different
+ * backtests.
+ */
 export interface RunConfig {
   features: SelectedFeature[];
   target: TargetKey;
@@ -49,8 +56,33 @@ export interface RunConfig {
   validation: "single" | "walkforward";
   trainWindow: number;
   testWindow: number;
-  maxPosition: number;
+  costs: CostModel;
   seed: number;
+}
+
+/**
+ * The book at one bar, as the engine is allowed to see it.
+ *
+ * Kalshi publishes a historical bid/ask, so on those contracts this returns the
+ * real touch. Polymarket publishes none at any price, so there the spread is
+ * whatever the user set — an assumption, applied explicitly, rather than a
+ * fabricated series stored on disk pretending to be measured. `spreadMode:
+ * "assumed"` forces the assumption everywhere, which is the honest way to
+ * compare venues on equal terms.
+ */
+function touch(c: Contract, t: number, costs: CostModel): { bid: number; ask: number } {
+  if (costs.spreadMode === "book" && c.hasBook) {
+    const bid = c.series.bid[t];
+    const ask = c.series.ask[t];
+    // A real feed occasionally emits a crossed or empty book on a quiet day.
+    if (bid > 0 && ask > 0 && ask >= bid) return { bid, ask };
+  }
+  const mid = c.series.p[t];
+  const half = costs.assumedSpread / 2;
+  return {
+    bid: clamp(mid - half, 0.01, 0.99),
+    ask: clamp(mid + half, 0.01, 0.99),
+  };
 }
 
 export interface Trade {
@@ -103,23 +135,31 @@ export interface RunResult {
   dateFrom: string;
   dateTo: string;
   rows: number;
+  /** The cost model this run was scored under; reports are meaningless without it. */
+  costs: CostModel;
+  bookFills: number;
+  assumedFills: number;
+  /** Contracts in the universe, so the report can state the sample size. */
+  contracts: number;
 }
 
 /* ── Labels ─────────────────────────────────────────────────────── */
 
 /** The supervised label for one row, per the chosen target. */
-function labelFor(target: TargetKey, c: Contract, t: number, holding: number): number {
+function labelFor(target: TargetKey, c: Contract, t: number, cfg: RunConfig): number {
   const p = c.series.p;
-  const last = p.length - 1;
+  // `c.bars - 1`, not `p.length - 1`: series are subarray views into one shared
+  // buffer and, on a real dataset, contracts have different lengths.
+  const last = c.bars - 1;
   switch (target) {
     case "resolves_yes":
       return c.resolvesYes ? 1 : 0;
     case "beats_market": {
-      const to = Math.min(last, t + holding);
+      const to = Math.min(last, t + cfg.holdingPeriod);
       return p[to] > p[t] ? 1 : 0;
     }
     case "mispriced":
-      return Math.abs(p[last] - p[t]) > 0.05 ? 1 : 0;
+      return Math.abs(p[last] - p[t]) > cfg.costs.mispricedThreshold ? 1 : 0;
   }
 }
 
@@ -188,7 +228,7 @@ export function preparePanel(panel: Panel, cfg: RunConfig): Prepared {
   const y = new Float64Array(panel.rows.length);
   for (let i = 0; i < panel.rows.length; i++) {
     const r = panel.rows[i];
-    y[i] = labelFor(cfg.target, panel.contracts[r.ci], r.t, cfg.holdingPeriod);
+    y[i] = labelFor(cfg.target, panel.contracts[r.ci], r.t, cfg);
   }
   return { panel, X, y, d, n: panel.rows.length };
 }
@@ -251,13 +291,13 @@ export function runFold(prep: Prepared, cfg: RunConfig, fold: Fold): FoldOutcome
   for (let i = 0; i < panel.rows.length; i++) {
     const row = panel.rows[i];
     if (row.day >= fold.trainFrom && row.day < fold.trainTo) {
-      if (testContracts.has(row.ci)) continue;
+      if (cfg.costs.purgeOverlap && testContracts.has(row.ci)) continue;
       trainAll.push(i);
     }
   }
   if (trainAll.length < 40 || testIdx.length < 5) return null;
 
-  const trainIdx = strideSample(trainAll, MAX_TRAIN_ROWS);
+  const trainIdx = strideSample(trainAll, Math.max(200, Math.round(cfg.costs.maxTrainRows)));
 
   const rawTrain = gather(X, d, trainIdx);
   const scaler = fitScaler(rawTrain, trainIdx.length, d);
@@ -326,7 +366,7 @@ const barIndex = (c: Contract, day: number) => day - c.listDay;
 
 function markValue(pos: OpenPosition, day: number, gross = false): number {
   const c = pos.contract;
-  const t = clamp(barIndex(c, day), 0, c.series.p.length - 1);
+  const t = clamp(barIndex(c, day), 0, c.bars - 1);
   const mid = c.series.p[t];
   const qty = gross ? pos.grossContracts : pos.contracts;
   return qty * (pos.side === "YES" ? mid : 1 - mid);
@@ -352,10 +392,16 @@ export interface EngineOutput {
   ruined: boolean;
   ruinDate: string | null;
   monthly: MonthCell[];
+  /** Fills priced from a real historical bid/ask. */
+  bookFills: number;
+  /** Fills priced from the cost model's assumed spread. */
+  assumedFills: number;
 }
 
 export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
   const { panel } = prep;
+  const costs = cfg.costs;
+  const startBankroll = costs.startBankroll;
 
   const rowsByDay = new Map<number, number[]>();
   let minDay = Infinity;
@@ -381,6 +427,8 @@ export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
       ruined: false,
       ruinDate: null,
       monthly: [],
+      bookFills: 0,
+      assumedFills: 0,
     };
   }
 
@@ -390,8 +438,8 @@ export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
     ...panel.contracts.map((c) => c.settleDay),
   );
 
-  let cash = START_BANKROLL;
-  let grossCash = START_BANKROLL;
+  let cash = startBankroll;
+  let grossCash = startBankroll;
   const open: OpenPosition[] = [];
   const openByContract = new Set<string>();
   const trades: Trade[] = [];
@@ -404,6 +452,11 @@ export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
   let wins = 0;
   let ruined = false;
   let ruinDate: string | null = null;
+  // How many fills crossed a real measured book vs an assumed spread. The
+  // report states this rather than letting a Polymarket-heavy run imply its
+  // costs were observed.
+  let bookFills = 0;
+  let assumedFills = 0;
 
   for (let day = minDay; day <= lastMarkable; day++) {
     // ── settle anything due today ──
@@ -411,15 +464,18 @@ export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
       const pos = open[k];
       if (day < pos.exitDay) continue;
       const c = pos.contract;
-      const t = clamp(barIndex(c, day), 0, c.series.p.length - 1);
+      const t = clamp(barIndex(c, day), 0, c.bars - 1);
 
       let payout: number;
       if (day >= c.settleDay) {
         const yes = c.resolvesYes ? 1 : 0;
         payout = pos.side === "YES" ? yes : 1 - yes;
       } else {
-        // Holding-period exit crosses the opposite side of the book.
-        payout = pos.side === "YES" ? c.series.bid[t] : 1 - c.series.ask[t];
+        // Holding-period exit crosses the opposite side of the book, and pays
+        // slippage again on the way out.
+        const book = touch(c, t, costs);
+        const raw = pos.side === "YES" ? book.bid : 1 - book.ask;
+        payout = clamp(raw - costs.slippage, 0, 1);
       }
 
       const proceeds = pos.contracts * payout;
@@ -455,7 +511,7 @@ export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
     for (const pos of open) marked += markValue(pos, day);
     const eq = cash + marked;
 
-    if (!ruined && eq < START_BANKROLL * RUIN_FLOOR) {
+    if (!ruined && eq < startBankroll * RUIN_FLOOR) {
       ruined = true;
       ruinDate = dayToDate(day);
     }
@@ -464,13 +520,16 @@ export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
     if (!ruined) {
       const candidates = rowsByDay.get(day) ?? [];
       for (const i of candidates) {
+        if (open.length >= costs.maxConcurrent) break;
+
         const row = panel.rows[i];
         const c = panel.contracts[row.ci];
         if (openByContract.has(c.id)) continue;
 
         const t = row.t;
         const pModel = preds.get(i)!;
-        const pMarket = (c.series.bid[t] + c.series.ask[t]) / 2;
+        const book = touch(c, t, costs);
+        const pMarket = (book.bid + book.ask) / 2;
 
         /**
          * §6.6 defines edge as pModel - pMarket for every target. That only
@@ -497,9 +556,11 @@ export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
           edge = pModel - 0.5;
           side = pMarket > 0.5 ? "NO" : "YES";
         }
-        if (Math.abs(edge) < EDGE_THRESHOLD) continue;
+        if (Math.abs(edge) < costs.edgeThreshold) continue;
 
-        const entryPrice = side === "YES" ? c.series.ask[t] : 1 - c.series.bid[t];
+        // Cross the spread, then pay slippage on top of it.
+        const rawEntry = side === "YES" ? book.ask : 1 - book.bid;
+        const entryPrice = clamp(rawEntry + costs.slippage, 0.01, 0.99);
         if (entryPrice <= 0.01 || entryPrice >= 0.99) continue;
 
         const bankroll = cash + marked;
@@ -524,11 +585,11 @@ export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
          * is actually most reliable.
          */
         let size =
-          bankroll * KELLY_FRACTION * clamp(Math.abs(edge) / (1 - entryPrice), 0, 1);
-        size = Math.min(size, cfg.maxPosition, cash * 0.9);
-        if (size < 5) continue;
+          bankroll * costs.kellyFraction * clamp(Math.abs(edge) / (1 - entryPrice), 0, 1);
+        size = Math.min(size, bankroll * costs.maxPositionPct, cash * 0.9);
+        if (size < costs.minTradeSize) continue;
 
-        const fee = 0.01 * size * entryPrice * (1 - entryPrice) * 2;
+        const fee = costs.feeRate * size * entryPrice * (1 - entryPrice) * 2;
         const contracts = size / entryPrice;
         // Same trade, filled at mid with no fee: the "before costs" line.
         const grossEntry = side === "YES" ? pMarket : 1 - pMarket;
@@ -538,6 +599,8 @@ export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
         grossCash -= size;
         notional += size;
         edgeSum += Math.abs(edge);
+        if (costs.spreadMode === "book" && c.hasBook) bookFills++;
+        else assumedFills++;
 
         const exitDay =
           cfg.target === "beats_market"
@@ -615,16 +678,14 @@ export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
     };
   });
 
-  const finalEq = equity.length ? equity[equity.length - 1] : START_BANKROLL;
-  const finalGross = grossEquity.length
-    ? grossEquity[grossEquity.length - 1]
-    : START_BANKROLL;
+  const finalEq = equity.length ? equity[equity.length - 1] : startBankroll;
+  const finalGross = grossEquity.length ? grossEquity[grossEquity.length - 1] : startBankroll;
 
   return {
     equity: series,
     trades,
-    netReturn: finalEq / START_BANKROLL - 1,
-    grossReturn: finalGross / START_BANKROLL - 1,
+    netReturn: finalEq / startBankroll - 1,
+    grossReturn: finalGross / startBankroll - 1,
     sharpe: sharpe(dailyReturns),
     maxDD: maxDrawdown(equity),
     hitRate: trades.length ? wins / trades.length : 0,
@@ -633,6 +694,8 @@ export function runEngine({ prep, cfg, preds }: EngineInput): EngineOutput {
     ruined,
     ruinDate,
     monthly,
+    bookFills,
+    assumedFills,
   };
 }
 
@@ -708,6 +771,10 @@ export function assembleRun(
     dateFrom: engine.equity.length ? engine.equity[0].d : "",
     dateTo: engine.equity.length ? engine.equity[engine.equity.length - 1].d : "",
     rows: prep.n,
+    costs: cfg.costs,
+    bookFills: engine.bookFills,
+    assumedFills: engine.assumedFills,
+    contracts: prep.panel.contracts.length,
   };
 }
 
