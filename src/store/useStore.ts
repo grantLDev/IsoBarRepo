@@ -5,7 +5,7 @@ import { persist } from "zustand/middleware";
 
 import { DEFAULT_UNIVERSE, type Universe } from "@/data/provider";
 import type { RunResult } from "@/lib/backtest";
-import type { AlgorithmKey, TargetKey } from "@/lib/constants";
+import { DEFAULT_COSTS, type AlgorithmKey, type CostModel, type TargetKey } from "@/lib/constants";
 import type { SelectedFeature } from "@/lib/features";
 import {
   seedDeployments,
@@ -46,6 +46,8 @@ export interface Draft {
   validation: "single" | "walkforward";
   trainWindow: number;
   testWindow: number;
+  /** Costs, sizing and validation rigour. Every knob the engine reads. */
+  costs: CostModel;
 }
 
 export const EMPTY_DRAFT: Draft = {
@@ -63,6 +65,7 @@ export const EMPTY_DRAFT: Draft = {
   validation: "walkforward",
   trainWindow: 180,
   testWindow: 30,
+  costs: { ...DEFAULT_COSTS },
 };
 
 interface State {
@@ -126,7 +129,7 @@ export const useStore = create<State>()(
   persist(
     (set, get) => ({
       railCollapsed: false,
-      paperBalance: 10_412.8,
+      paperBalance: 10_000,
       models: seedModels(),
       runs: seedRuns(),
       deployments: seedDeployments(),
@@ -148,6 +151,7 @@ export const useStore = create<State>()(
               logit: { ...EMPTY_DRAFT.algoParams.logit },
               stumps: { ...EMPTY_DRAFT.algoParams.stumps },
             },
+            costs: { ...DEFAULT_COSTS },
           },
         }),
 
@@ -226,7 +230,15 @@ export const useStore = create<State>()(
         set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
     }),
     {
-      name: "isobar.v1",
+      /**
+       * Bumped from v1. A v1 workspace holds fabricated seed runs and a
+       * `Universe` with a different shape (fixed category enum, no text query,
+       * no price band). Rehydrating one would put objects the current code
+       * cannot read into the builder, so the old key is abandoned rather than
+       * migrated — there is nothing in it worth keeping, since every v1 report
+       * was generated rather than computed.
+       */
+      name: "isobar.v2",
       partialize: (s) => ({
         railCollapsed: s.railCollapsed,
         paperBalance: s.paperBalance,

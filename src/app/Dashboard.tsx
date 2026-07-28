@@ -63,12 +63,14 @@ export default function Dashboard() {
   const navigate = useNavigate();
   const [range, setRange] = useState<"1M" | "3M" | "ALL">("ALL");
 
-  const demo = runs.find((r) => r.id === "demo") ?? runs[0];
+  // Whatever the user trained most recently. There is no longer a seeded
+  // "demo" run to fall back on — the workspace starts genuinely empty.
+  const latest = runs[0];
   const equity = useMemo(() => {
-    const all = demo?.result.equity ?? [];
+    const all = latest?.result.equity ?? [];
     const take = range === "1M" ? 20 : range === "3M" ? 40 : all.length;
     return all.slice(Math.max(0, all.length - take));
-  }, [demo, range]);
+  }, [latest, range]);
 
   const bestSharpe = models.reduce(
     (best, m) => (m.sharpe !== null && (best === null || m.sharpe > best.sharpe!) ? m : best),
@@ -87,7 +89,14 @@ export default function Dashboard() {
           cap="FIG. 01"
           label="PAPER EQUITY"
           value={fmtMoney(paperBalance)}
-          foot={<span className="chip chip-sage">+4.13%</span>}
+          foot={
+            // Was a hardcoded "+4.13%". Nothing computes a paper P/L yet, and
+            // inventing one on the dashboard is the same class of fiction the
+            // seeded backtest reports were.
+            <span className="mono-label text-faint">
+              {deployments.length > 0 ? "PAPER TRADING" : "NO DEPLOYMENTS"}
+            </span>
+          }
         />
         <Kpi
           cap="FIG. 02"

@@ -1,6 +1,21 @@
+/**
+ * The market explorer.
+ *
+ * This is the "look for anything in the data without writing code" surface. It
+ * runs the same `Universe` query object the model builder uses, so a search
+ * that found something interesting can be handed straight to a model with the
+ * filters intact — the button at the top right does exactly that.
+ *
+ * It browses the whole dataset, not just open contracts. The old version showed
+ * twelve live markets because that was all the generator produced; the settled
+ * archive is the part that matters, since those are the contracts with labels
+ * and therefore the only ones a model can learn from.
+ */
+
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Boxes, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   CartesianGrid,
   Line,
@@ -11,29 +26,56 @@ import {
   YAxis,
 } from "recharts";
 
-import { getHistory, getMarkets, TODAY, type Contract } from "@/data/provider";
-import { CATEGORIES, VENUES } from "@/lib/constants";
-import { fmtCents, fmtCompactMoney, fmtSignedPct } from "@/lib/format";
+import QueryBuilder from "@/components/QueryBuilder";
+import {
+  DEFAULT_UNIVERSE,
+  getHistory,
+  matchUniverse,
+  today,
+  type Contract,
+  type Universe,
+} from "@/data/provider";
+import { categoryLabel } from "@/lib/constants";
+import { fmtCents, fmtCompactMoney, fmtInt } from "@/lib/format";
 import { useStore } from "@/store/useStore";
 
-type SortKey = "yes" | "d24" | "liquidity" | "resolve";
+type SortKey =
+  | "title"
+  | "venue"
+  | "category"
+  | "last"
+  | "liquidity"
+  | "volume"
+  | "bars"
+  | "settle"
+  | "outcome";
 
 const TICK = { fill: "#5C6177", fontSize: 11, fontFamily: "IBM Plex Mono" };
 
-const lastOf = (c: Contract) => c.series.p[c.series.p.length - 1];
-const changeOf = (c: Contract) => {
-  const p = c.series.p;
-  return (p[p.length - 1] - p[p.length - 2]) / p[p.length - 2];
-};
+const lastOf = (c: Contract) => c.series.p[c.bars - 1];
+
+/** Rendering thousands of rows at once janks the table; this is plenty to scan. */
+const PAGE = 200;
 
 function Drawer({ contract, onClose }: { contract: Contract; onClose: () => void }) {
-  const pushToast = useStore((s) => s.pushToast);
-  const bars = useMemo(() => getHistory(contract.id).slice(-180), [contract.id]);
-  const t = contract.series.p.length - 1;
-  const spread = contract.series.ask[t] - contract.series.bid[t];
-  const yesDepth = contract.series.yesDepth[t];
-  const noDepth = contract.series.noDepth[t];
-  const maxDepth = Math.max(yesDepth, noDepth);
+  const bars = useMemo(() => getHistory(contract.id), [contract.id]);
+  const t = contract.bars - 1;
+  const s = contract.series;
+  const spread = contract.hasBook ? s.ask[t] - s.bid[t] : null;
+
+  const stats: [string, string][] = [
+    ["LAST", fmtCents(lastOf(contract))],
+    ["BARS", fmtInt(contract.bars)],
+    ["LIQUIDITY", fmtCompactMoney(contract.liquidity)],
+    ["VOLUME", fmtCompactMoney(contract.volume)],
+    ["LISTED", contract.listDate],
+    ["SETTLED", contract.settleDate],
+    ["SPREAD", spread === null ? "—" : `${(spread * 100).toFixed(1)}¢`],
+    [
+      "OUTCOME",
+      contract.resolvesYes === null ? "OPEN" : contract.resolvesYes ? "YES" : "NO",
+    ],
+  ];
 
   return (
     <>
@@ -55,7 +97,7 @@ function Drawer({ contract, onClose }: { contract: Contract; onClose: () => void
           <div className="min-w-0">
             <h2 className="display-3 text-vellum">{contract.title}</h2>
             <div className="mono-label text-faint mt-1">
-              {contract.venue} · {contract.ticker}
+              {contract.venue} · {categoryLabel(contract.category)} · {contract.ticker}
             </div>
           </div>
           <button className="btn btn-quiet btn-sm px-2 shrink-0" onClick={onClose} aria-label="Close">
@@ -66,17 +108,23 @@ function Drawer({ contract, onClose }: { contract: Contract; onClose: () => void
         <div className="p-5 flex flex-col gap-5">
           <div className="fig fig-cap-on-panel p-4">
             <span className="fig-cap fig-cap-on-panel">FIG. A — YES PRICE HISTORY</span>
-            <ResponsiveContainer width="100%" height={180}>
+            <ResponsiveContainer width="100%" height={190}>
               <LineChart data={bars} margin={{ top: 6, right: 4, bottom: 0, left: 0 }}>
                 <CartesianGrid stroke="rgba(196,212,255,0.08)" vertical={false} />
-                <XAxis dataKey="date" tick={TICK} tickLine={false} axisLine={{ stroke: "rgba(196,212,255,0.10)" }} minTickGap={50} />
+                <XAxis
+                  dataKey="date"
+                  tick={TICK}
+                  tickLine={false}
+                  axisLine={{ stroke: "rgba(196,212,255,0.10)" }}
+                  minTickGap={50}
+                />
                 <YAxis
                   domain={[0, 1]}
                   tick={TICK}
                   tickLine={false}
                   axisLine={{ stroke: "rgba(196,212,255,0.10)" }}
                   width={44}
-                  tickFormatter={(v: number) => Math.round(v * 100) + "\u00A2"}
+                  tickFormatter={(v: number) => `${Math.round(v * 100)}¢`}
                 />
                 <Tooltip
                   contentStyle={{
@@ -87,32 +135,21 @@ function Drawer({ contract, onClose }: { contract: Contract; onClose: () => void
                     fontSize: 12,
                     color: "#E8E4D8",
                   }}
-                  formatter={(v: number) => [Math.round(v * 100) + "\u00A2", "YES"]}
+                  formatter={(v: number) => [`${Math.round(v * 100)}¢`, "YES"]}
                 />
                 <Line type="monotone" dataKey="p" stroke="#F2A93B" strokeWidth={1.5} dot={false} />
               </LineChart>
             </ResponsiveContainer>
-          </div>
-
-          <div className="fig fig-cap-on-panel p-4">
-            <span className="fig-cap fig-cap-on-panel">FIG. B — RESTING DEPTH</span>
-            <div className="flex flex-col gap-2">
-              <div className="h-8 rounded bg-amber flex items-center px-3" style={{ width: `${(yesDepth / maxDepth) * 100}%`, minWidth: "38%" }}>
-                <span className="mono-label text-ink">YES {fmtCompactMoney(yesDepth)}</span>
-              </div>
-              <div className="h-8 rounded bg-azure flex items-center px-3" style={{ width: `${(noDepth / maxDepth) * 100}%`, minWidth: "38%" }}>
-                <span className="mono-label text-ink">NO {fmtCompactMoney(noDepth)}</span>
-              </div>
-            </div>
+            {!contract.hasBook && (
+              <p className="mt-3 text-[0.75rem] leading-[1.5] text-faint">
+                {contract.venue} publishes no historical order book on its free feed, so this
+                contract has a mid price only. Backtest fills on it use your assumed spread.
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            {[
-              ["SPREAD", `${Math.round(spread * 100)}\u00A2`],
-              ["OPEN INTEREST", fmtCompactMoney(contract.series.openInterest[t])],
-              ["24H VOLUME", fmtCompactMoney(contract.series.volume[t])],
-              ["IMPLIED PROB", `${Math.round(lastOf(contract) * 100)}%`],
-            ].map(([label, value]) => (
+            {stats.map(([label, value]) => (
               <div key={label} className="fig fig-cap-on-panel p-3">
                 <div className="mono-label text-faint">{label}</div>
                 <div className="mono-data text-vellum mt-1.5">{value}</div>
@@ -120,15 +157,12 @@ function Drawer({ contract, onClose }: { contract: Contract; onClose: () => void
             ))}
           </div>
 
-          <button
-            className="btn btn-primary w-full"
-            onClick={() => {
-              pushToast("ok", `${contract.ticker} added to a model universe.`);
-              onClose();
-            }}
-          >
-            Add to a model universe
-          </button>
+          <div className="fig fig-cap-on-panel p-3">
+            <div className="mono-label text-faint">SOURCE ID</div>
+            <div className="mono-data text-vellum-dim mt-1.5 break-all text-[0.75rem]">
+              {contract.sourceId}
+            </div>
+          </div>
         </div>
       </motion.aside>
     </>
@@ -136,126 +170,173 @@ function Drawer({ contract, onClose }: { contract: Contract; onClose: () => void
 }
 
 export default function Markets() {
-  const [q, setQ] = useState("");
-  const [venue, setVenue] = useState("all");
-  const [category, setCategory] = useState("all");
-  const [minLiq, setMinLiq] = useState(0);
-  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "liquidity", dir: -1 });
+  const navigate = useNavigate();
+  const setDraft = useStore((s) => s.setDraft);
+  const pushToast = useStore((s) => s.pushToast);
+
+  // Browsing defaults to everything; the training default of "settled only"
+  // would hide the live book, which is the thing people look for by name.
+  const [u, setU] = useState<Universe>({ ...DEFAULT_UNIVERSE, status: "all" });
+  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({
+    key: "volume",
+    dir: -1,
+  });
+  const [shown, setShown] = useState(PAGE);
   const [open, setOpen] = useState<Contract | null>(null);
 
-  const rows = useMemo(() => {
-    const needle = q.trim().toLowerCase();
-    const list = getMarkets().filter(
-      (c) =>
-        (venue === "all" || c.venue === venue) &&
-        (category === "all" || c.category === category) &&
-        c.liquidity >= minLiq &&
-        (needle === "" ||
-          c.title.toLowerCase().includes(needle) ||
-          c.ticker.toLowerCase().includes(needle)),
-    );
-    const val = (c: Contract) =>
-      sort.key === "yes" ? lastOf(c)
-      : sort.key === "d24" ? changeOf(c)
-      : sort.key === "liquidity" ? c.liquidity
-      : c.settleDay - TODAY;
-    return [...list].sort((a, b) => (val(a) - val(b)) * sort.dir);
-  }, [q, venue, category, minLiq, sort]);
+  const matched = useMemo(() => matchUniverse(u), [u]);
+
+  const sorted = useMemo(() => {
+    const val = (c: Contract): number | string => {
+      switch (sort.key) {
+        case "title": return c.title.toLowerCase();
+        case "venue": return c.venue;
+        case "category": return c.category;
+        case "last": return lastOf(c);
+        case "liquidity": return c.liquidity;
+        case "volume": return c.volume;
+        case "bars": return c.bars;
+        case "settle": return c.settleDay;
+        case "outcome": return c.resolvesYes === null ? -1 : c.resolvesYes ? 1 : 0;
+      }
+    };
+    return [...matched].sort((a, b) => {
+      const x = val(a);
+      const y = val(b);
+      if (typeof x === "string" || typeof y === "string") {
+        return String(x).localeCompare(String(y)) * sort.dir;
+      }
+      return (x - y) * sort.dir;
+    });
+  }, [matched, sort]);
+
+  const patch = (p: Partial<Universe>) => {
+    setU((prev) => ({ ...prev, ...p }));
+    setShown(PAGE);
+  };
 
   const toggleSort = (key: SortKey) =>
     setSort((s) => (s.key === key ? { key, dir: (s.dir * -1) as 1 | -1 } : { key, dir: -1 }));
 
   const SortHead = ({ k, children }: { k: SortKey; children: React.ReactNode }) => (
     <th>
-      <button className="inline-flex items-center gap-1.5 hover:text-vellum transition-colors" onClick={() => toggleSort(k)}>
+      <button
+        className="inline-flex items-center gap-1.5 hover:text-vellum transition-colors"
+        onClick={() => toggleSort(k)}
+      >
         {children}
         {sort.key === k &&
-          (sort.dir === 1 ? <ArrowUp size={11} className="text-amber" /> : <ArrowDown size={11} className="text-amber" />)}
+          (sort.dir === 1 ? (
+            <ArrowUp size={11} className="text-amber" />
+          ) : (
+            <ArrowDown size={11} className="text-amber" />
+          ))}
       </button>
     </th>
   );
 
+  /** Hand the current query to the builder, unchanged. */
+  const buildFromQuery = () => {
+    setDraft({
+      // A universe used for training needs labels, so an "all" or "open"
+      // browse is narrowed to settled on the way across rather than silently
+      // producing a panel with no learnable rows.
+      universe: { ...u, status: "settled" },
+      step: 1,
+    });
+    pushToast("ok", `${fmtInt(matched.length)} contracts carried into a new model.`);
+    navigate("/app/build");
+  };
+
+  const now = today();
+
   return (
     <div className="p-6">
-      <div className="fig p-4 flex flex-wrap items-center gap-3">
-        <div className="relative">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint pointer-events-none" />
-          <input
-            className="field w-[260px] pl-9"
-            placeholder="Search contracts or tickers"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            aria-label="Search contracts"
-          />
-        </div>
+      <QueryBuilder value={u} onChange={patch} resultCount={matched.length} />
 
-        <select className="field w-auto pr-8" value={venue} onChange={(e) => setVenue(e.target.value)} aria-label="Venue">
-          <option value="all">All venues</option>
-          {VENUES.map((v) => <option key={v} value={v}>{v}</option>)}
-        </select>
-
-        <select className="field w-auto pr-8" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Category">
-          <option value="all">All categories</option>
-          {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-        </select>
-
-        <div className="flex items-center gap-3">
-          <span className="mono-label text-faint whitespace-nowrap">MIN LIQUIDITY</span>
-          <input
-            type="range"
-            min={0}
-            max={2_000_000}
-            step={50_000}
-            value={minLiq}
-            onChange={(e) => setMinLiq(Number(e.target.value))}
-            className="w-[140px]"
-            aria-label="Minimum liquidity"
-          />
-          <span className="mono-data text-vellum w-[64px]">{fmtCompactMoney(minLiq)}</span>
-        </div>
-
-        <span className="ml-auto mono-label text-faint">{rows.length} CONTRACTS</span>
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <button className="btn btn-primary btn-sm" onClick={buildFromQuery} disabled={matched.length === 0}>
+          <Boxes size={15} />
+          Build a model from this query
+        </button>
+        <span className="mono-label text-faint">
+          SHOWING {fmtInt(Math.min(shown, sorted.length))} OF {fmtInt(sorted.length)}
+        </span>
       </div>
 
-      <div className="fig mt-6 p-0">
+      <div className="fig mt-5 p-0">
         <div className="overflow-x-auto">
           <table className="tbl">
             <thead>
               <tr>
-                <th>Contract</th>
-                <th>Venue</th>
-                <th>Category</th>
-                <SortHead k="yes">Yes</SortHead>
-                <SortHead k="d24">24h</SortHead>
+                <SortHead k="title">Contract</SortHead>
+                <SortHead k="venue">Venue</SortHead>
+                <SortHead k="category">Category</SortHead>
+                <SortHead k="last">Last</SortHead>
                 <SortHead k="liquidity">Liquidity</SortHead>
-                <SortHead k="resolve">Resolves in</SortHead>
+                <SortHead k="volume">Volume</SortHead>
+                <SortHead k="bars">Bars</SortHead>
+                <SortHead k="settle">Settles</SortHead>
+                <SortHead k="outcome">Outcome</SortHead>
                 <th />
               </tr>
             </thead>
             <tbody>
-              {rows.map((c) => {
-                const change = changeOf(c);
-                return (
-                  <tr key={c.id}>
-                    <td>
-                      <div className="text-[0.8125rem] text-vellum">{c.title}</div>
-                      <div className="mono-label text-faint mt-1">{c.ticker}</div>
-                    </td>
-                    <td className="text-vellum-dim">{c.venue}</td>
-                    <td className="text-vellum-dim">{c.category}</td>
-                    <td className="num text-vellum">{fmtCents(lastOf(c))}</td>
-                    <td className={`num ${change >= 0 ? "text-sage" : "text-brick"}`}>{fmtSignedPct(change)}</td>
-                    <td className="num text-vellum-dim">{fmtCompactMoney(c.liquidity)}</td>
-                    <td className="num text-vellum-dim">{c.settleDay - TODAY}d</td>
-                    <td className="text-right">
-                      <button className="btn btn-quiet btn-sm" onClick={() => setOpen(c)}>Inspect</button>
-                    </td>
-                  </tr>
-                );
-              })}
+              {sorted.slice(0, shown).map((c) => (
+                <tr key={c.id}>
+                  <td className="max-w-[380px]">
+                    <div className="text-[0.8125rem] text-vellum truncate" title={c.title}>
+                      {c.title}
+                    </div>
+                    <div className="mono-label text-faint mt-1 truncate">{c.ticker}</div>
+                  </td>
+                  <td className="text-vellum-dim">{c.venue}</td>
+                  <td className="text-vellum-dim">{categoryLabel(c.category)}</td>
+                  <td className="num text-vellum">{fmtCents(lastOf(c))}</td>
+                  <td className="num text-vellum-dim">{fmtCompactMoney(c.liquidity)}</td>
+                  <td className="num text-vellum-dim">{fmtCompactMoney(c.volume)}</td>
+                  <td className="num text-vellum-dim">{c.bars}</td>
+                  <td className="num text-vellum-dim">
+                    {c.resolvesYes === null ? `${c.settleDay - now}d` : c.settleDate}
+                  </td>
+                  <td>
+                    {c.resolvesYes === null ? (
+                      <span className="mono-label text-faint">OPEN</span>
+                    ) : (
+                      <span
+                        className={`mono-label ${c.resolvesYes ? "text-sage" : "text-brick"}`}
+                      >
+                        {c.resolvesYes ? "YES" : "NO"}
+                      </span>
+                    )}
+                  </td>
+                  <td className="text-right">
+                    <button className="btn btn-quiet btn-sm" onClick={() => setOpen(c)}>
+                      Inspect
+                    </button>
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
+
+        {sorted.length === 0 && (
+          <div className="p-10 text-center">
+            <div className="mono-label text-faint">NO CONTRACTS MATCH</div>
+            <p className="mt-2 text-[0.8125rem] text-vellum-dim">
+              Widen the filters, or clear the search box.
+            </p>
+          </div>
+        )}
+
+        {shown < sorted.length && (
+          <div className="p-4 border-t border-rule flex justify-center">
+            <button className="btn btn-quiet btn-sm" onClick={() => setShown((s) => s + PAGE)}>
+              Show {fmtInt(Math.min(PAGE, sorted.length - shown))} more
+            </button>
+          </div>
+        )}
       </div>
 
       <AnimatePresence>

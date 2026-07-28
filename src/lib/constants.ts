@@ -8,27 +8,35 @@ export const NAV_ITEMS = [
   { label: "FAQ",          href: "#faq" },
 ] as const;
 
-export const VENUES = ["Kalshi", "Polymarket"] as const;
+/**
+ * Venues and categories are NOT constants any more.
+ *
+ * They used to be, because the data was generated from a fixed list of twelve
+ * seed contracts. Real venues label things however they like — Polymarket's
+ * Gamma API alone returns ten-odd categories including a large `other` bucket
+ * — so the live values come from the loaded dataset's manifest via
+ * `useDatasetMeta()`. Hard-coding them here would silently hide every category
+ * the list did not anticipate.
+ */
 
-export const CATEGORIES = [
-  "Economics", "Weather", "Politics", "Sports", "Crypto", "Corporate",
-] as const;
+/** Display copy for the category slugs the venues emit. */
+export const CATEGORY_LABELS: Record<string, string> = {
+  economics: "Economics",
+  weather: "Weather",
+  politics: "Politics",
+  geopolitics: "Geopolitics",
+  sports: "Sports",
+  crypto: "Crypto",
+  corporate: "Corporate",
+  science_tech: "Science & tech",
+  entertainment: "Entertainment",
+  pop_culture: "Pop culture",
+  other: "Other",
+};
 
-/** Contracts the synthetic data layer will generate. id is stable. */
-export const MARKET_SEEDS = [
-  { id: "CPI-YOY-ABOVE-3",   venue: "Kalshi",     category: "Economics", title: "CPI year-over-year above 3.0%",            ticker: "CPIYOY-3.0",  resolveIn: 22, liquidity: 412_000 },
-  { id: "FED-CUT-SEPT",      venue: "Kalshi",     category: "Economics", title: "Fed cuts rates at September meeting",      ticker: "FEDCUT-SEP",  resolveIn: 47, liquidity: 1_240_000 },
-  { id: "NFP-ABOVE-150K",    venue: "Kalshi",     category: "Economics", title: "Nonfarm payrolls above 150K",             ticker: "NFP-150",     resolveIn: 9,  liquidity: 288_000 },
-  { id: "NYC-HIGH-ABOVE-88", venue: "Kalshi",     category: "Weather",   title: "NYC daily high above 88°F",               ticker: "HIGHNY-88",   resolveIn: 1,  liquidity: 41_000 },
-  { id: "ATL-HURRICANE-5",   venue: "Kalshi",     category: "Weather",   title: "Five or more Atlantic hurricanes",        ticker: "HURR-5",      resolveIn: 96, liquidity: 167_000 },
-  { id: "SENATE-CONTROL",    venue: "Polymarket", category: "Politics",  title: "Republicans hold the Senate",             ticker: "SEN-GOP",     resolveIn: 131, liquidity: 3_900_000 },
-  { id: "UK-ELECTION-CALL",  venue: "Polymarket", category: "Politics",  title: "UK general election called this year",    ticker: "UKGE-CALL",   resolveIn: 74, liquidity: 620_000 },
-  { id: "BTC-ABOVE-120K",    venue: "Polymarket", category: "Crypto",    title: "Bitcoin above $120,000 on Dec 31",        ticker: "BTC-120K",    resolveIn: 158, liquidity: 2_100_000 },
-  { id: "ETH-FLIP-BTC",      venue: "Polymarket", category: "Crypto",    title: "Ethereum market cap exceeds Bitcoin",     ticker: "ETH-FLIP",    resolveIn: 158, liquidity: 340_000 },
-  { id: "OPENAI-IPO-FILE",   venue: "Polymarket", category: "Corporate", title: "OpenAI files for IPO this year",          ticker: "OAI-IPO",     resolveIn: 158, liquidity: 890_000 },
-  { id: "PL-TITLE-ARSENAL",  venue: "Polymarket", category: "Sports",    title: "Arsenal win the Premier League",          ticker: "PL-ARS",      resolveIn: 210, liquidity: 1_450_000 },
-  { id: "SB-CHAMP-LIONS",    venue: "Kalshi",     category: "Sports",    title: "Detroit Lions win the Super Bowl",        ticker: "SB-DET",      resolveIn: 188, liquidity: 760_000 },
-] as const;
+export const categoryLabel = (slug: string): string =>
+  CATEGORY_LABELS[slug] ??
+  slug.replace(/_/g, " ").replace(/\b\w/g, (ch) => ch.toUpperCase());
 
 /** The no-code feature library. `key` is used by the compute engine. */
 export const FEATURE_LIBRARY = [
@@ -74,8 +82,112 @@ export const ALGORITHMS = [
 export const TARGETS = [
   { key: "resolves_yes", name: "Contract resolves YES",   desc: "Classic. Predict the final settlement." },
   { key: "beats_market", name: "Price rises from here",   desc: "Predict direction over your holding period, not the outcome." },
-  { key: "mispriced",    name: "Market is mispriced >5c", desc: "Predict whether today's price is off by more than five cents." },
+  { key: "mispriced",    name: "Market is mispriced",     desc: "Predict whether today's price is off by more than your threshold." },
 ] as const;
+
+/**
+ * THE COST AND SIZING MODEL.
+ *
+ * Every one of these used to be a module-level constant in `backtest.ts`, which
+ * meant the single most consequential set of choices in the product — what
+ * counts as an edge, how big to bet it, what a fill costs — was the one thing a
+ * user could not change. Two strategies that differ only in edge threshold are
+ * genuinely different strategies, and a backtester that pins it at 4c is
+ * answering a question the user did not ask.
+ *
+ * `spreadMode` exists because of what the free data actually contains. Kalshi
+ * publishes a historical bid/ask, so fills there can cross a real measured
+ * book. Polymarket does not publish one at any price, so a fill on those
+ * contracts has to assume a spread. Rather than hide that behind a plausible
+ * default, it is a visible setting: `book` uses the real touch wherever the
+ * venue provides it and falls back to `assumedSpread` where it does not, and
+ * the report states which contracts were priced which way.
+ */
+export const COST_PARAMS = [
+  {
+    key: "edgeThreshold",
+    label: "Edge threshold",
+    min: 0.005, max: 0.25, step: 0.005, default: 0.04,
+    unit: "prob",
+    desc: "Minimum model-vs-market disagreement before a trade fires. Raise it to trade less and better.",
+  },
+  {
+    key: "kellyFraction",
+    label: "Kelly fraction",
+    min: 0.05, max: 1, step: 0.05, default: 0.25,
+    unit: "x",
+    desc: "Share of full Kelly to bet. Full Kelly maximises growth and is far too volatile to hold.",
+  },
+  {
+    key: "feeRate",
+    label: "Fee rate",
+    min: 0, max: 0.05, step: 0.001, default: 0.01,
+    unit: "rate",
+    desc: "Charged as rate x size x p x (1-p) x 2, the shape both venues use.",
+  },
+  {
+    key: "assumedSpread",
+    label: "Assumed spread",
+    min: 0, max: 0.1, step: 0.002, default: 0.02,
+    unit: "prob",
+    desc: "Applied only where the venue publishes no historical book.",
+  },
+  {
+    key: "slippage",
+    label: "Slippage",
+    min: 0, max: 0.05, step: 0.001, default: 0,
+    unit: "prob",
+    desc: "Extra adverse price per fill, on top of crossing the spread.",
+  },
+  {
+    key: "startBankroll",
+    label: "Starting bankroll",
+    min: 1000, max: 250_000, step: 1000, default: 10_000,
+    unit: "usd",
+    desc: "Also the denominator for every return figure in the report.",
+  },
+  {
+    key: "maxPositionPct",
+    label: "Max position",
+    min: 0.01, max: 1, step: 0.01, default: 0.05,
+    unit: "pct",
+    desc: "Hard cap on any single position, as a share of bankroll.",
+  },
+  {
+    key: "minTradeSize",
+    label: "Min trade size",
+    min: 0, max: 500, step: 5, default: 5,
+    unit: "usd",
+    desc: "Signals sizing below this are dropped rather than filled tiny.",
+  },
+  {
+    key: "maxConcurrent",
+    label: "Max open positions",
+    min: 1, max: 200, step: 1, default: 40,
+    unit: "count",
+    desc: "Cap on simultaneous open positions. Bites in wide universes.",
+  },
+] as const;
+
+export type CostKey = (typeof COST_PARAMS)[number]["key"];
+
+export type CostModel = Record<CostKey, number> & {
+  spreadMode: "book" | "assumed";
+  /** Drop test-fold contracts from the train fold. Off is a leak; see backtest.ts. */
+  purgeOverlap: boolean;
+  /** Rows fitted per fold, by even stride. Trades fidelity for speed. */
+  maxTrainRows: number;
+  /** `mispriced` target: how far off counts as mispriced. */
+  mispricedThreshold: number;
+};
+
+export const DEFAULT_COSTS: CostModel = {
+  ...(Object.fromEntries(COST_PARAMS.map((p) => [p.key, p.default])) as Record<CostKey, number>),
+  spreadMode: "book",
+  purgeOverlap: true,
+  maxTrainRows: 6000,
+  mispricedThreshold: 0.05,
+};
 
 export const PRICING = [
   {
@@ -102,7 +214,7 @@ export const FAQ_ITEMS = [
   { q: "Do I need to know how to code?",
     a: "No. You pick features from a library, drag them into a model, choose an algorithm, and press Train. The Syndicate plan adds a scripting panel if you outgrow the library — but nothing in the core product requires it." },
   { q: "Where does the historical data come from?",
-    a: "ISOBAR archives every Kalshi and Polymarket contract from listing to settlement — price, order book depth, volume, and open interest, sampled every minute. Contracts that resolved years ago are still in there, which is the point: that is your training set." },
+    a: "The free public read APIs at Kalshi and Polymarket, fetched by `npm run data:fetch` and stored locally as daily bars from listing to settlement. Kalshi publishes a historical bid/ask, so fills on those contracts cross a real measured book; Polymarket publishes mid prices only, so fills there use a spread you set explicitly and the report says which is which. Nothing is simulated — if you have not fetched a dataset, the app refuses to run rather than inventing one." },
   { q: "What stops me from overfitting?",
     a: "The backtester refuses to score a model on data it was trained on. Every run is walk-forward: fit on a window, test on the window after it, roll forward, repeat. You see the out-of-sample curve, and you see how much worse it is than the in-sample one." },
   { q: "Can a model actually beat these markets?",
@@ -115,8 +227,9 @@ export const FAQ_ITEMS = [
 
 /* ── Derived types used across the build ────────────────────────── */
 
-export type Venue = (typeof VENUES)[number];
-export type Category = (typeof CATEGORIES)[number];
+/** Both are open sets now, populated from the loaded dataset's manifest. */
+export type Venue = string;
+export type Category = string;
 export type FeatureKey = (typeof FEATURE_LIBRARY)[number]["key"];
 export type AlgorithmKey = (typeof ALGORITHMS)[number]["key"];
 export type TargetKey = (typeof TARGETS)[number]["key"];

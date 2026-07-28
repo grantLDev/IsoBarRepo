@@ -28,9 +28,11 @@ interface PriorTrack {
 export interface FeatureContext {
   /** category -> as-of YES rate lookup. */
   prior: Map<string, PriorTrack>;
-  /** category -> venue -> global day -> mean mid price on that venue. */
+  /** `category|venue` -> global day -> mean mid price on that venue. */
   venueMean: Map<string, Float64Array>;
   venueCount: Map<string, Int32Array>;
+  /** Every venue present in the archive, for the cross-venue leg. */
+  venues: string[];
   maxDay: number;
 }
 
@@ -110,7 +112,9 @@ export function getFeatureContext(): FeatureContext {
     venueMean.set(k, m);
   }
 
-  contextCache = { prior, venueMean, venueCount, maxDay };
+  const venues = [...new Set(archive.map((c) => c.venue))];
+
+  contextCache = { prior, venueMean, venueCount, venues, maxDay };
   return contextCache;
 }
 
@@ -143,12 +147,32 @@ function asOfPrior(ctx: FeatureContext, cat: Category, day: number): number {
   return cumYes[n - 1] / n;
 }
 
-/** Mean mid of the same category on the venue the contract is NOT on. */
+/**
+ * Mean mid of the same category across every venue the contract is NOT on.
+ *
+ * This used to hard-code `Kalshi -> Polymarket`, which was safe only because
+ * the generator produced exactly two venues. A real dataset can hold one venue
+ * (in which case there is no cross-venue leg at all and the feature is
+ * correctly inert) or more than two, so the other side is now every other
+ * venue pooled, weighted by how many contracts each contributed that day.
+ */
 function otherVenueMean(ctx: FeatureContext, c: Contract, day: number): number {
-  const other: Venue = c.venue === "Kalshi" ? "Polymarket" : "Kalshi";
-  const arr = ctx.venueMean.get(venueKey(c.category, other));
-  if (!arr || day < 0 || day >= arr.length) return NaN;
-  return arr[day];
+  if (day < 0) return NaN;
+  let sum = 0;
+  let n = 0;
+  for (const venue of ctx.venues) {
+    if (venue === c.venue) continue;
+    const key = venueKey(c.category, venue);
+    const means = ctx.venueMean.get(key);
+    const counts = ctx.venueCount.get(key);
+    if (!means || !counts || day >= means.length) continue;
+    const k = counts[day];
+    if (k > 0 && Number.isFinite(means[day])) {
+      sum += means[day] * k;
+      n += k;
+    }
+  }
+  return n > 0 ? sum / n : NaN;
 }
 
 /**

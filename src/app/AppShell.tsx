@@ -182,17 +182,11 @@ export default function AppShell() {
         </header>
 
         <main className="flex-1 overflow-y-auto scroll-thin">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={pathname}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-            >
-              <Outlet />
-            </motion.div>
-          </AnimatePresence>
+          {/* Keyed by pathname so the CSS enter animation restarts per route.
+              See `.route-enter` in index.css for why this is not framer. */}
+          <div key={pathname} className="route-enter">
+            <Outlet />
+          </div>
         </main>
       </div>
     </div>

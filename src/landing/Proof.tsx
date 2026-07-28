@@ -79,8 +79,12 @@ export function BacktestShowcase() {
             ))}
           </ul>
 
-          <Link to="/app/backtest/demo" className="btn btn-primary mt-9 group">
-            Open a sample report
+          {/* Was "Open a sample report", pointing at a seeded run whose
+              numbers were generated rather than computed. There is no sample
+              report any more — the only reports that exist are ones the user
+              produced from real market history. */}
+          <Link to="/app/build" className="btn btn-primary mt-9 group">
+            Build a model
             <ArrowRight size={16} className="transition-transform duration-150 group-hover:translate-x-[3px]" />
           </Link>
         </div>
